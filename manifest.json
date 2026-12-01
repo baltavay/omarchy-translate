@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.baltavay.translate",
   "name": "Translate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Maksat Mansurov",
   "license": "MIT",
   "description": "Keyboard-first translation overlay with two panes, language pickers, and a keyless free backend (Google dictionary endpoint, MyMemory fallback), with optional DeepL on your own API key. Remembers the last language pair and engine.",
