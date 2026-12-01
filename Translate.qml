@@ -16,11 +16,12 @@ import "Engines.js" as Engines
 // language, Ctrl+Shift+L the target, Ctrl+Shift+C copy the result,
 // Ctrl+Shift+V translate the clipboard, Ctrl+Shift+X clear, Ctrl+P toggle
 // auto-translate, Ctrl+E switch engine (Google / DeepL), Ctrl+Shift+E the
-// DeepL key, F1 the shortcut list, Esc close.
+// DeepL key, F1 the shortcut list, Esc close and clear.
 //
 // The overlay lives inside the long-lived omarchy-shell process and keeps its
-// panes, chosen languages, and in-flight request across summons (manifest
-// keepLoaded). Engines.js does the talking with XMLHttpRequest inside that same
+// chosen languages and engine across summons (manifest keepLoaded); the panes
+// do not survive a close, which clears them and aborts a request in flight.
+// Engines.js does the talking with XMLHttpRequest inside that same
 // process: no helper is spawned, so neither the text being translated nor the
 // translation ever lands on a command line, where /proc/<pid>/cmdline would
 // hand it to every local user. A hung request is aborted from here.
@@ -159,7 +160,7 @@ Item {
     { keys: "Ctrl+Shift+E", action: "set or forget the DeepL API key" },
     { keys: "Ctrl+A / C / V", action: "select all / copy / paste" },
     { keys: "Tab / Shift+Tab", action: "move focus between panes" },
-    { keys: "Esc", action: "close" }
+    { keys: "Esc", action: "close and clear both panes" }
   ]
 
   // ------------------------------------------------------------ lifecycle
@@ -210,6 +211,12 @@ Item {
     // A selection made inside the overlay is not one to translate next time.
     root.selectionChangedAt = 0
     root.closeKeyPanel()
+    // Closing drops the panes, and anything still on its way into them: the
+    // next summon starts empty, and a late answer cannot repopulate it. The
+    // queue goes first so cancelFetch does not start a replacement request.
+    root.queuedTranslate = false
+    root.cancelFetch()
+    root.clearPanes()
   }
 
   function selectionIsFresh() {
@@ -293,7 +300,9 @@ Item {
     else root.focusResult()
   }
 
-  function clearAll() {
+  // Empties both panes without moving focus: close() uses it, so the overlay
+  // never comes back holding the previous translation.
+  function clearPanes() {
     debounce.stop()
     root.translatedSource = ""
     root.retargetLang = ""
@@ -301,6 +310,10 @@ Item {
     root.setResultText("")
     root.status = ""
     root.errorText = ""
+  }
+
+  function clearAll() {
+    root.clearPanes()
     root.focusSource()
   }
 

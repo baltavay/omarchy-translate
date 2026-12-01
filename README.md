@@ -23,7 +23,7 @@ chip per pane, a filterable language picker, and a free keyless backend.
 | `Ctrl+Shift+E` | set, replace, or forget the DeepL API key |
 | `Tab` / `Shift+Tab` | move focus between panes |
 | `F1` | show the shortcut list |
-| `Esc` | close the picker, then the overlay (cancels an in-flight request) |
+| `Esc` | close the picker, then the overlay (cancels an in-flight request and clears both panes) |
 
 In the language picker: type to filter (code, English name or native name),
 `↑`/`↓` to choose, `Enter` to apply, `Tab` to switch between source and target,
@@ -34,8 +34,10 @@ In the language picker: type to filter (code, English name or native name),
 - Default pair is Auto → your own language, taken from the locale the way
   gettext picks one (`LANGUAGE`, then `LC_ALL` / `LC_MESSAGES` / `LANG`), or
   English when the locale is `C` or a language the table lacks. The pair
-  (Auto included), the auto-translate switch, and the last panes persist in `~/.local/state/omarchy/translate.json`, so the
-  overlay comes back the way you left it after a shell restart.
+  (Auto included), the auto-translate switch, and the engine persist in
+  `~/.local/state/omarchy/translate.json`, so they come back after a shell
+  restart. The panes are not saved: closing the overlay clears both, so the
+  next open starts empty.
 - With auto-translate on (the default), typing translates after 600 ms of
   quiet; `Ctrl+Enter` translates immediately, request per pause.
 - Source `Auto` detects the input language and shows what it detected. Text
