@@ -205,10 +205,11 @@ Item {
       // leaves the panes as they were.
       if (payload.selection === true && !wasOpen) {
         if (root.selectionIsFresh()) {
+          selectionProc.state = ""
           selectionProc.readEpoch = root.selectionEpoch
           selectionProc.timedOut = false
           selectionProc.running = true
-          readDeadline.restart()
+          selectionDeadline.restart()
         }
         root.selectionChangedAt = 0
       }
@@ -229,7 +230,8 @@ Item {
     // and bump the epochs so an answer that already left cannot be accepted
     // (and sent to a provider) after the panes are gone.
     clipboardRead.stop()
-    readDeadline.stop()
+    pasteDeadline.stop()
+    selectionDeadline.stop()
     root.clipboardEpoch += 1
     root.selectionEpoch += 1
     if (pasteProc.running) pasteProc.running = false
@@ -415,7 +417,7 @@ Item {
     pasteProc.readEpoch = root.clipboardEpoch
     pasteProc.timedOut = false
     pasteProc.running = true
-    readDeadline.restart()
+    pasteDeadline.restart()
   }
 
   // ----------------------------------------------------------- translate
@@ -868,16 +870,22 @@ Item {
     onTriggered: if (root.opened) root.pasteSource()
   }
 
-  // A clipboard or primary-selection owner that never answers the transfer
-  // would leave wl-paste running forever; stop it instead.
+  // A clipboard owner that never answers the transfer would leave wl-paste
+  // running forever; stop it instead. Each read gets its own clock: the
+  // clipboard and the selection read can be in flight together, and either
+  // one finishing must not disarm the other's deadline.
   Timer {
-    id: readDeadline
+    id: pasteDeadline
     interval: 4000
     repeat: false
-    onTriggered: {
-      if (pasteProc.running) { pasteProc.timedOut = true; pasteProc.running = false }
-      if (selectionProc.running) { selectionProc.timedOut = true; selectionProc.running = false }
-    }
+    onTriggered: if (pasteProc.running) { pasteProc.timedOut = true; pasteProc.running = false }
+  }
+
+  Timer {
+    id: selectionDeadline
+    interval: 4000
+    repeat: false
+    onTriggered: if (selectionProc.running) { selectionProc.timedOut = true; selectionProc.running = false }
   }
 
   Timer {
@@ -970,7 +978,7 @@ Item {
 
   // Reads the clipboard into the source pane. `head` caps the transfer: a
   // large clipboard must not be buffered whole, and the cap ends the read as
-  // soon as it has more than the overlay can use. `readDeadline` stops an
+  // soon as it has more than the overlay can use. `pasteDeadline` stops an
   // owner that never answers, and the epoch check drops an answer that
   // arrives after the overlay has closed or been reopened.
   Process {
@@ -981,7 +989,7 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        readDeadline.stop()
+        pasteDeadline.stop()
         if (!root.opened || pasteProc.readEpoch !== root.clipboardEpoch) return
         if (pasteProc.timedOut) { root.status = "clipboard read timed out"; return }
         var pasted = String(text || "")
@@ -995,23 +1003,36 @@ Item {
     }
   }
 
-  // Reads the primary selection for {"selection":true}. Unlike the clipboard
-  // paste, an empty read is no error: there was simply nothing to translate.
-  // The epoch check makes sure the text read is the selection the freshness
-  // check saw: every newer report bumps it, so a selection that turned
-  // sensitive (or otherwise changed) between the check and the answer is
-  // dropped instead of being translated.
+  // Reads the primary selection for {"selection":true}. A one-shot --watch is
+  // used so the text and the sensitivity flag come from the same transfer:
+  // wl-paste hands this child the selection on stdin and CLIPBOARD_STATE in
+  // its environment, the child prints the state on stderr, copies at most
+  // readLimitBytes to stdout only when the state is data, then ends the watch.
+  // A sensitive selection is therefore never read, even if the freshness
+  // watcher has not reported the change yet. The epoch check additionally
+  // drops a read straddling a later report.
   Process {
     id: selectionProc
     property int readEpoch: -1
     property bool timedOut: false
-    command: ["sh", "-c", "wl-paste --primary --no-newline --type text | head -c " + root.readLimitBytes]
+    property string state: ""
+    command: ["wl-paste", "--primary", "--watch", "sh", "-c",
+      "echo \"$CLIPBOARD_STATE\" >&2; if [ \"$CLIPBOARD_STATE\" = data ]; then head -c "
+        + root.readLimitBytes + "; fi; kill $PPID"]
+    stderr: SplitParser {
+      onRead: function(line) {
+        var state = String(line)
+        if (state === "data" || state === "nil" || state === "sensitive" || state === "clear")
+          selectionProc.state = state
+      }
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        readDeadline.stop()
+        selectionDeadline.stop()
         if (!root.opened || selectionProc.readEpoch !== root.selectionEpoch) return
         if (selectionProc.timedOut) { root.status = "selection read timed out"; return }
+        if (selectionProc.state !== "data") return
         var selected = String(text || "")
         if (selected.replace(/\s/g, "") !== "") root.setSourceText(selected, true)
       }

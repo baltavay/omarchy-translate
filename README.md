@@ -182,8 +182,12 @@ without that rule a press meant only to open the overlay would load, and send
 to the engine, whatever was last highlighted anywhere, possibly hours ago in a
 terminal. A stale, empty, or sensitive selection (one flagged by a password
 manager, `CLIPBOARD_STATE=sensitive`) leaves the panes as they were. The read
-is dropped if the selection changes — or turns sensitive — between that check
-and the answer, so the text translated is the one that was checked.
+is dropped if the selection changes between that check and the answer, and it
+uses a one-shot `wl-paste --primary --watch`: the child gets the selection on
+stdin and `CLIPBOARD_STATE` in its environment, prints the state on stderr and
+the text on stdout, so the sensitivity flag belongs to exactly the text that is
+read — a sensitive selection is never copied out, even if the watcher has not
+reported it yet.
 
 Freshness comes from a `wl-paste --primary --watch` the plugin keeps running.
 It hands each new selection to a `sh` that drains the content unread and
