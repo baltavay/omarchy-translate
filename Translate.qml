@@ -99,6 +99,15 @@ Item {
   property bool selectionWatchPrimed: false
   readonly property int selectionFreshMs: 20000
 
+  // Bumped on every primary-selection report and when the overlay closes, so a
+  // read that straddles either is dropped instead of being taken for the
+  // selection the freshness check saw (a sensitive one included).
+  property int selectionEpoch: 0
+  // Same for the clipboard read: closing invalidates one already in flight.
+  property int clipboardEpoch: 0
+  // Bytes of clipboard or primary selection one read may take.
+  readonly property int readLimitBytes: 65536
+
   property bool pickerOpen: false
   property string pickerSide: "source"
   property string pickerQuery: ""
@@ -195,7 +204,12 @@ Item {
       // last highlighted anywhere, hours ago. A stale or missing selection
       // leaves the panes as they were.
       if (payload.selection === true && !wasOpen) {
-        if (root.selectionIsFresh()) selectionProc.running = true
+        if (root.selectionIsFresh()) {
+          selectionProc.readEpoch = root.selectionEpoch
+          selectionProc.timedOut = false
+          selectionProc.running = true
+          readDeadline.restart()
+        }
         root.selectionChangedAt = 0
       }
     }
@@ -211,6 +225,15 @@ Item {
     // A selection made inside the overlay is not one to translate next time.
     root.selectionChangedAt = 0
     root.closeKeyPanel()
+    // Reads still in flight belong to the session that is closing: stop them,
+    // and bump the epochs so an answer that already left cannot be accepted
+    // (and sent to a provider) after the panes are gone.
+    clipboardRead.stop()
+    readDeadline.stop()
+    root.clipboardEpoch += 1
+    root.selectionEpoch += 1
+    if (pasteProc.running) pasteProc.running = false
+    if (selectionProc.running) selectionProc.running = false
     // Closing drops the panes, and anything still on its way into them: the
     // next summon starts empty, and a late answer cannot repopulate it. The
     // queue goes first so cancelFetch does not start a replacement request.
@@ -388,8 +411,11 @@ Item {
   }
 
   function pasteSource() {
-    if (pasteProc.running) return
+    if (!root.opened || pasteProc.running) return
+    pasteProc.readEpoch = root.clipboardEpoch
+    pasteProc.timedOut = false
     pasteProc.running = true
+    readDeadline.restart()
   }
 
   // ----------------------------------------------------------- translate
@@ -842,6 +868,18 @@ Item {
     onTriggered: if (root.opened) root.pasteSource()
   }
 
+  // A clipboard or primary-selection owner that never answers the transfer
+  // would leave wl-paste running forever; stop it instead.
+  Timer {
+    id: readDeadline
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      if (pasteProc.running) { pasteProc.timedOut = true; pasteProc.running = false }
+      if (selectionProc.running) { selectionProc.timedOut = true; selectionProc.running = false }
+    }
+  }
+
   Timer {
     id: stateSave
     interval: 400
@@ -930,30 +968,50 @@ Item {
     }
   }
 
+  // Reads the clipboard into the source pane. `head` caps the transfer: a
+  // large clipboard must not be buffered whole, and the cap ends the read as
+  // soon as it has more than the overlay can use. `readDeadline` stops an
+  // owner that never answers, and the epoch check drops an answer that
+  // arrives after the overlay has closed or been reopened.
   Process {
     id: pasteProc
-    command: ["wl-paste", "--no-newline", "--type", "text"]
+    property int readEpoch: -1
+    property bool timedOut: false
+    command: ["sh", "-c", "wl-paste --no-newline --type text | head -c " + root.readLimitBytes]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        readDeadline.stop()
+        if (!root.opened || pasteProc.readEpoch !== root.clipboardEpoch) return
+        if (pasteProc.timedOut) { root.status = "clipboard read timed out"; return }
         var pasted = String(text || "")
         if (pasted.replace(/\s/g, "") === "") root.status = "clipboard has no text"
         else root.setSourceText(pasted, true)
       }
     }
     onExited: function(exitCode, exitStatus) {
+      if (pasteProc.timedOut) return
       if (exitCode !== 0) root.status = "clipboard has no text"
     }
   }
 
   // Reads the primary selection for {"selection":true}. Unlike the clipboard
   // paste, an empty read is no error: there was simply nothing to translate.
+  // The epoch check makes sure the text read is the selection the freshness
+  // check saw: every newer report bumps it, so a selection that turned
+  // sensitive (or otherwise changed) between the check and the answer is
+  // dropped instead of being translated.
   Process {
     id: selectionProc
-    command: ["wl-paste", "--primary", "--no-newline", "--type", "text"]
+    property int readEpoch: -1
+    property bool timedOut: false
+    command: ["sh", "-c", "wl-paste --primary --no-newline --type text | head -c " + root.readLimitBytes]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        readDeadline.stop()
+        if (!root.opened || selectionProc.readEpoch !== root.selectionEpoch) return
+        if (selectionProc.timedOut) { root.status = "selection read timed out"; return }
         var selected = String(text || "")
         if (selected.replace(/\s/g, "") !== "") root.setSourceText(selected, true)
       }
@@ -977,6 +1035,9 @@ Item {
           root.selectionWatchPrimed = true
           return
         }
+        // Every report — data, nil or sensitive — invalidates a read in
+        // flight, so the text that arrives can only be the one stamped below.
+        root.selectionEpoch += 1
         root.selectionChangedAt = state === "data" ? Date.now() : 0
       }
     }

@@ -46,6 +46,9 @@ In the language picker: type to filter (code, English name or native name),
   `UK → EN`, the status says `already UK → EN`, and `Ctrl+S` swaps that real
   pair. Finding out takes one request, so such text costs two.
 - `Esc` during a request aborts it instead of waiting for the endpoint.
+- Clipboard and primary-selection reads are capped at 64 KiB and abort after
+  4 s; an answer that arrives after the overlay has closed is dropped, so a
+  dismissed summon never sends anything to an engine.
 
 ## Backend
 
@@ -178,7 +181,9 @@ an earlier summon, and not made inside the overlay. Primary is rarely empty, so
 without that rule a press meant only to open the overlay would load, and send
 to the engine, whatever was last highlighted anywhere, possibly hours ago in a
 terminal. A stale, empty, or sensitive selection (one flagged by a password
-manager, `CLIPBOARD_STATE=sensitive`) leaves the panes as they were.
+manager, `CLIPBOARD_STATE=sensitive`) leaves the panes as they were. The read
+is dropped if the selection changes — or turns sensitive — between that check
+and the answer, so the text translated is the one that was checked.
 
 Freshness comes from a `wl-paste --primary --watch` the plugin keeps running.
 It hands each new selection to a `sh` that drains the content unread and
