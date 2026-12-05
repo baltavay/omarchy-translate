@@ -978,14 +978,18 @@ Item {
 
   // Reads the clipboard into the source pane. `head` caps the transfer: a
   // large clipboard must not be buffered whole, and the cap ends the read as
-  // soon as it has more than the overlay can use. `pasteDeadline` stops an
-  // owner that never answers, and the epoch check drops an answer that
-  // arrives after the overlay has closed or been reopened.
+  // soon as it has more than the overlay can use. The command runs under
+  // `timeout`, which puts the whole pipeline in one process group: the QML
+  // deadline stops this wrapper and the wrapper reaps wl-paste and head with
+  // it, and its own 5 s timer is the backstop should that stop ever fail.
+  // The epoch check drops an answer that arrives after the overlay has
+  // closed or been reopened.
   Process {
     id: pasteProc
     property int readEpoch: -1
     property bool timedOut: false
-    command: ["sh", "-c", "wl-paste --no-newline --type text | head -c " + root.readLimitBytes]
+    command: ["timeout", "-k", "1", "5", "sh", "-c",
+      "wl-paste --no-newline --type text | head -c " + root.readLimitBytes]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -999,6 +1003,8 @@ Item {
     }
     onExited: function(exitCode, exitStatus) {
       if (pasteProc.timedOut) return
+      // timeout's backstop fired; the deadline covered the whole pipeline.
+      if (exitCode === 124 || exitCode === 137) { root.status = "clipboard read timed out"; return }
       if (exitCode !== 0) root.status = "clipboard has no text"
     }
   }
@@ -1009,14 +1015,16 @@ Item {
   // its environment, the child prints the state on stderr, copies at most
   // readLimitBytes to stdout only when the state is data, then ends the watch.
   // A sensitive selection is therefore never read, even if the freshness
-  // watcher has not reported the change yet. The epoch check additionally
-  // drops a read straddling a later report.
+  // watcher has not reported the change yet. `timeout` wraps the watch so a
+  // stalled owner is killed as a group (the child's `kill $PPID` normally
+  // ends it first). The epoch check additionally drops a read straddling a
+  // later report.
   Process {
     id: selectionProc
     property int readEpoch: -1
     property bool timedOut: false
     property string state: ""
-    command: ["wl-paste", "--primary", "--watch", "sh", "-c",
+    command: ["timeout", "-k", "1", "5", "wl-paste", "--primary", "--watch", "sh", "-c",
       "echo \"$CLIPBOARD_STATE\" >&2; if [ \"$CLIPBOARD_STATE\" = data ]; then head -c "
         + root.readLimitBytes + "; fi; kill $PPID"]
     stderr: SplitParser {
